@@ -15,9 +15,11 @@ import {
   getTasks,
   updateTask,
   bulkDeleteTasks,
-  bulkUpdateTasks
+  bulkUpdateTasks,
+  getSharedTasks
 } from "./services/taskService";
 import { getProfile, loginUser, registerUser } from "./services/authService";
+import { initSocket, disconnectSocket } from "./services/socket";
 import axios from "axios";
 
 const initialForm = {
@@ -34,6 +36,7 @@ const initialForm = {
 
 function App() {
   const [tasks, setTasks] = useState([]);
+  const [sharedTasks, setSharedTasks] = useState([]);
   const [loading, setLoading] = useState(false);
   const [selectedTask, setSelectedTask] = useState(null);
   const [editingTask, setEditingTask] = useState(null);
@@ -80,15 +83,24 @@ function App() {
   };
 
   const completedPercentage = useMemo(() => {
-    if (!tasks.length) return 0;
-    const completed = tasks.filter((task) => task.status === "Completed").length;
-    return Math.round((completed / tasks.length) * 100);
-  }, [tasks]);
+    const activeTasks = activeNav === "shared" ? sharedTasks : tasks;
+    if (!activeTasks.length) return 0;
+    const completed = activeTasks.filter((task) => task.status === "Completed").length;
+    return Math.round((completed / activeTasks.length) * 100);
+  }, [tasks, sharedTasks, activeNav]);
 
   const loadTasks = async () => {
     try {
       setLoading(true);
       setError("");
+
+      if (activeNav === "shared") {
+        const data = await getSharedTasks();
+        setSharedTasks(data);
+        if (data.length && !selectedTask) setSelectedTask(data[0]);
+        return;
+      }
+
       const filters = {
         search: searchQuery,
         status: statusFilter,
@@ -115,6 +127,7 @@ function App() {
       getProfile(token)
         .then((response) => {
           setUser(response.user);
+          setupSocket(token);
         })
         .catch(() => {
           localStorage.removeItem("token");
@@ -122,15 +135,29 @@ function App() {
     }
   }, []);
 
+  const setupSocket = (token) => {
+    const socket = initSocket(token);
+    socket.on("notification", (data) => {
+      toast(data.message, { icon: "🔔", duration: 5000 });
+      setNotifications(prev => [{
+        id: Date.now(),
+        title: data.message,
+        type: data.type === "TASK_SHARED" ? "soon" : "overdue"
+      }, ...prev]);
+      loadTasks();
+    });
+  };
+
   useEffect(() => {
     if (user) {
       loadTasks();
     }
-  }, [user, searchQuery, statusFilter, priorityFilter, categoryFilter, sortBy]);
+  }, [user, searchQuery, statusFilter, priorityFilter, categoryFilter, sortBy, activeNav]);
 
   useEffect(() => {
+    const activeTasks = activeNav === "shared" ? sharedTasks : tasks;
     if (!selectedTask) return;
-    const stillVisible = tasks.some((task) => task._id === selectedTask._id);
+    const stillVisible = activeTasks.some((task) => task._id === selectedTask._id);
     if (!stillVisible) {
       setSelectedTask(tasks[0] || null);
     }
@@ -203,6 +230,7 @@ function App() {
       const response = mode === "register" ? await registerUser(payload) : await loginUser(payload);
       localStorage.setItem("token", response.token);
       setUser(response.user);
+      setupSocket(response.token);
       toast.success(mode === "register" ? "Welcome to TaskPro!" : "Welcome back!");
       await loadTasks();
     } catch (err) {
@@ -214,8 +242,10 @@ function App() {
 
   const handleLogout = () => {
     localStorage.removeItem("token");
+    disconnectSocket();
     setUser(null);
     setTasks([]);
+    setSharedTasks([]);
     setSelectedTask(null);
     setEditingTask(null);
     setSelectedIds([]);
@@ -264,7 +294,8 @@ function App() {
         id: task._id,
         order: index
       }));
-      await axios.patch("http://localhost:5001/tasks/reorder", { orders: updates }, {
+      const baseUrl = import.meta.env.VITE_API_BASE_URL || "http://localhost:5001";
+      await axios.patch(`${baseUrl}/tasks/reorder`, { orders: updates }, {
         headers: { Authorization: `Bearer ${localStorage.getItem("token")}` }
       });
     } catch (err) {
@@ -274,7 +305,8 @@ function App() {
 
   const handleExport = async () => {
     try {
-      const response = await axios.get("http://localhost:5001/tasks/export/csv", {
+      const baseUrl = import.meta.env.VITE_API_BASE_URL || "http://localhost:5001";
+      const response = await axios.get(`${baseUrl}/tasks/export/csv`, {
         headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
         responseType: "blob"
       });
@@ -384,35 +416,37 @@ function App() {
               <Profile user={user} theme={theme} toggleTheme={toggleTheme} />
             )}
 
-            {activeNav === "tasks" && (
+            {(activeNav === "tasks" || activeNav === "shared") && (
               <div className="layout">
-                <section className="card">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
-                    <Plus size={20} color="var(--accent-primary)" />
-                    <h3 style={{ fontSize: '1.1rem', fontWeight: '600' }}>{editingTask ? "Edit Task" : "New Task"}</h3>
-                  </div>
-                  <TaskForm
-                    formState={formState}
-                    setFormState={setFormState}
-                    onSubmit={handleSubmit}
-                    onCancel={resetForm}
-                    isEditing={Boolean(editingTask)}
-                  />
-                </section>
+                {activeNav === "tasks" && (
+                  <section className="card">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
+                      <Plus size={20} color="var(--accent-primary)" />
+                      <h3 style={{ fontSize: '1.1rem', fontWeight: '600' }}>{editingTask ? "Edit Task" : "New Task"}</h3>
+                    </div>
+                    <TaskForm
+                      formState={formState}
+                      setFormState={setFormState}
+                      onSubmit={handleSubmit}
+                      onCancel={resetForm}
+                      isEditing={Boolean(editingTask)}
+                    />
+                  </section>
+                )}
 
-                <section className="card">
+                <section className="card" style={activeNav === "shared" ? { gridColumn: "span 2" } : {}}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
                     <ChevronRight size={20} color="var(--accent-primary)" />
-                    <h3 style={{ fontSize: '1.1rem', fontWeight: '600' }}>My Tasks</h3>
+                    <h3 style={{ fontSize: '1.1rem', fontWeight: '600' }}>{activeNav === "shared" ? "Shared with Me" : "My Tasks"}</h3>
                   </div>
                   <TaskList
-                    tasks={tasks}
+                    tasks={activeNav === "shared" ? sharedTasks : tasks}
                     loading={loading}
                     selectedTask={selectedTask}
                     onSelect={setSelectedTask}
                     onEdit={startEdit}
                     onDelete={handleDelete}
-                    hasFilters={Boolean(searchQuery.trim()) || statusFilter !== "All" || priorityFilter !== "All"}
+                    hasFilters={activeNav === "tasks" && (Boolean(searchQuery.trim()) || statusFilter !== "All" || priorityFilter !== "All")}
                     selectedIds={selectedIds}
                     onToggleSelect={toggleSelect}
                     onSelectAll={selectAll}
@@ -429,8 +463,13 @@ function App() {
                   </div>
                   <TaskDetails
                     task={selectedTask}
+                    currentUser={user}
                     onUpdate={(updated) => {
-                      setTasks((prev) => prev.map((t) => (t._id === updated._id ? updated : t)));
+                      if (activeNav === "shared") {
+                        setSharedTasks((prev) => prev.map((t) => (t._id === updated._id ? updated : t)));
+                      } else {
+                        setTasks((prev) => prev.map((t) => (t._id === updated._id ? updated : t)));
+                      }
                       setSelectedTask(updated);
                     }}
                   />

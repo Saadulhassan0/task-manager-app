@@ -6,23 +6,34 @@ const {
   getTaskById,
   updateTask,
   deleteTask,
+  shareTask,
+  getSharedTasks,
   bulkUpdateTasks,
   bulkDeleteTasks,
-  reorderTasks
+  reorderTasks,
+  uploadAttachment,
+  deleteAttachment
 } = require("../controllers/taskController");
 const { getTaskHistory } = require("../controllers/historyController");
-const { getTaskStats } = require("../controllers/statsController");
+const { getTaskStats, getTaskTrends } = require("../controllers/statsController");
 const { exportTasksCSV } = require("../controllers/exportController");
+const { upload } = require("../config/cloudinaryConfig");
 const validate = require("../middlewares/validate");
 const protect = require("../middlewares/auth");
 
 const router = express.Router();
 router.use(protect);
 router.get("/stats", getTaskStats);
+router.get("/stats/trends", getTaskTrends);
 router.get("/export/csv", exportTasksCSV);
+router.get("/shared", getSharedTasks);
 router.patch("/bulk-update", bulkUpdateTasks);
 router.patch("/reorder", reorderTasks);
 router.post("/bulk-delete", bulkDeleteTasks);
+router.put("/:id/share", shareTask);
+
+router.post("/:id/attachments", upload.single("file"), uploadAttachment);
+router.delete("/:id/attachments/:attachmentId", deleteAttachment);
 
 const statusValues = ["Pending", "In Progress", "Completed"];
 const taskBodyValidation = [

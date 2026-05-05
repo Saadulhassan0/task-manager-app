@@ -53,6 +53,19 @@ const taskSchema = new mongoose.Schema(
       ref: "User",
       required: true
     },
+    sharedWith: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User"
+      }
+    ],
+    attachments: [
+      {
+        url: String,
+        name: String,
+        publicId: String
+      }
+    ],
     order: {
       type: Number,
       default: 0

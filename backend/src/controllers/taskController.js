@@ -1,5 +1,8 @@
 const Task = require("../models/Task");
+const User = require("../models/User");
 const logActivity = require("../utils/logger");
+const { sendNotification, broadcastToUsers } = require("../utils/socket");
+const { cloudinary } = require("../config/cloudinaryConfig");
 
 const createTask = async (req, res, next) => {
   try {
@@ -10,6 +13,7 @@ const createTask = async (req, res, next) => {
     return next(error);
   }
 };
+
 const getTasks = async (req, res, next) => {
   try {
     const { search, status, priority, category, tags, sortBy } = req.query;
@@ -50,9 +54,25 @@ const getTasks = async (req, res, next) => {
     return next(error);
   }
 };
+
+const getSharedTasks = async (req, res, next) => {
+  try {
+    const tasks = await Task.find({ sharedWith: req.user._id })
+      .populate("user", "name email")
+      .sort({ createdAt: -1 });
+    return res.status(200).json(tasks);
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const getTaskById = async (req, res, next) => {
   try {
-    const task = await Task.findOne({ _id: req.params.id, user: req.user._id });
+    const task = await Task.findOne({
+      _id: req.params.id,
+      $or: [{ user: req.user._id }, { sharedWith: req.user._id }]
+    }).populate("user", "name email");
+
     if (!task) {
       return res.status(404).json({ message: "Task not found" });
     }
@@ -61,18 +81,29 @@ const getTaskById = async (req, res, next) => {
     return next(error);
   }
 };
+
 const updateTask = async (req, res, next) => {
   try {
-    const updatedTask = await Task.findOneAndUpdate(
-      { _id: req.params.id, user: req.user._id },
-      req.body,
-      {
-        new: true,
-        runValidators: true
-      }
-    );
-    if (!updatedTask) {
+    const task = await Task.findById(req.params.id);
+    if (!task) {
       return res.status(404).json({ message: "Task not found" });
+    }
+
+    // Only owner can edit
+    if (task.user.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: "Only the owner can edit this task" });
+    }
+
+    Object.assign(task, req.body);
+    const updatedTask = await task.save();
+
+    // Notify shared users about the update
+    if (updatedTask.sharedWith && updatedTask.sharedWith.length > 0) {
+      broadcastToUsers(updatedTask.sharedWith, "notification", {
+        type: "TASK_UPDATED",
+        message: `Task "${updatedTask.title}" was updated by ${req.user.name}`,
+        taskId: updatedTask._id
+      });
     }
 
     // Handle recurring tasks
@@ -101,11 +132,12 @@ const updateTask = async (req, res, next) => {
     return next(error);
   }
 };
+
 const deleteTask = async (req, res, next) => {
   try {
     const deletedTask = await Task.findOneAndDelete({ _id: req.params.id, user: req.user._id });
     if (!deletedTask) {
-      return res.status(404).json({ message: "Task not found" });
+      return res.status(404).json({ message: "Task not found or you're not the owner" });
     }
     await logActivity("Task Deleted", deletedTask._id, req.user._id, `Deleted task: ${deletedTask.title}`);
     return res.status(200).json({ message: "Task deleted successfully" });
@@ -113,6 +145,51 @@ const deleteTask = async (req, res, next) => {
     return next(error);
   }
 };
+
+const shareTask = async (req, res, next) => {
+  try {
+    const { email } = req.body;
+    const task = await Task.findById(req.params.id);
+
+    if (!task) {
+      return res.status(404).json({ message: "Task not found" });
+    }
+
+    if (task.user.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: "Only the owner can share this task" });
+    }
+
+    const userToShareWith = await User.findOne({ email });
+    if (!userToShareWith) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    if (userToShareWith._id.toString() === req.user._id.toString()) {
+      return res.status(400).json({ message: "You cannot share a task with yourself" });
+    }
+
+    if (task.sharedWith.includes(userToShareWith._id)) {
+      return res.status(400).json({ message: "Task already shared with this user" });
+    }
+
+    task.sharedWith.push(userToShareWith._id);
+    await task.save();
+
+    await logActivity("Task Shared", task._id, req.user._id, `Shared task with ${email}`);
+
+    // Real-time notification
+    sendNotification(userToShareWith._id, {
+      type: "TASK_SHARED",
+      message: `${req.user.name} shared a task with you: ${task.title}`,
+      taskId: task._id
+    });
+
+    return res.status(200).json({ message: "Task shared successfully", task });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const bulkUpdateTasks = async (req, res, next) => {
   try {
     const { ids, updates } = req.body;
@@ -154,13 +231,75 @@ const reorderTasks = async (req, res, next) => {
   }
 };
 
+const uploadAttachment = async (req, res, next) => {
+  try {
+    const task = await Task.findById(req.params.id);
+    if (!task) return res.status(404).json({ message: "Task not found" });
+    
+    if (task.user.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: "Only the owner can add attachments" });
+    }
+
+    if (!req.file) return res.status(400).json({ message: "No file uploaded" });
+
+    const newAttachment = {
+      url: req.file.path,
+      name: req.file.originalname,
+      publicId: req.file.filename
+    };
+
+    task.attachments.push(newAttachment);
+    await task.save();
+
+    await logActivity("Attachment Added", task._id, req.user._id, `Added attachment: ${newAttachment.name}`);
+    
+    return res.status(200).json(task);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const deleteAttachment = async (req, res, next) => {
+  try {
+    const { id, attachmentId } = req.params;
+    const task = await Task.findById(id);
+    if (!task) return res.status(404).json({ message: "Task not found" });
+
+    if (task.user.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: "Only the owner can delete attachments" });
+    }
+
+    const attachment = task.attachments.id(attachmentId);
+    if (!attachment) return res.status(404).json({ message: "Attachment not found" });
+
+    // Delete from Cloudinary
+    if (attachment.publicId) {
+      await cloudinary.uploader.destroy(attachment.publicId);
+    }
+
+    attachment.remove();
+    await task.save();
+
+    await logActivity("Attachment Deleted", task._id, req.user._id, `Deleted attachment: ${attachment.name}`);
+    
+    return res.status(200).json(task);
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   createTask,
   getTasks,
+  getSharedTasks,
   getTaskById,
   updateTask,
   deleteTask,
+  shareTask,
   bulkUpdateTasks,
   bulkDeleteTasks,
-  reorderTasks
+  reorderTasks,
+  uploadAttachment,
+  deleteAttachment
 };
+

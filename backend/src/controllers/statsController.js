@@ -49,4 +49,84 @@ const getTaskStats = async (req, res, next) => {
   }
 };
 
-module.exports = { getTaskStats };
+const getTaskTrends = async (req, res, next) => {
+  try {
+    const sixMonthsAgo = new Date();
+    sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
+    sixMonthsAgo.setDate(1);
+    sixMonthsAgo.setHours(0, 0, 0, 0);
+
+    const trends = await Task.aggregate([
+      {
+        $match: {
+          user: req.user._id,
+          updatedAt: { $gte: sixMonthsAgo }
+        }
+      },
+      {
+        $group: {
+          _id: {
+            month: { $month: "$updatedAt" },
+            year: { $year: "$updatedAt" }
+          },
+          completed: { 
+            $sum: { $cond: [{ $eq: ["$status", "Completed"] }, 1, 0] }
+          },
+          overdue: {
+            $sum: { 
+              $cond: [
+                { $and: [
+                  { $ne: ["$status", "Completed"] },
+                  { $lt: ["$dueDate", "$updatedAt"] }
+                ]}, 1, 0
+              ]
+            }
+          }
+        }
+      },
+      { $sort: { "_id.year": 1, "_id.month": 1 } }
+    ]);
+
+    // Format for frontend (e.g., "Jan", "Feb"...)
+    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const formattedTrends = trends.map(t => ({
+      name: monthNames[t._id.month - 1],
+      completed: t.completed,
+      overdue: t.overdue
+    }));
+
+    // Calculate Efficiency (average time to complete in hours)
+    const efficiencyData = await Task.aggregate([
+      {
+        $match: {
+          user: req.user._id,
+          status: "Completed"
+        }
+      },
+      {
+        $project: {
+          duration: { $subtract: ["$updatedAt", "$createdAt"] }
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          avgDuration: { $avg: "$duration" }
+        }
+      }
+    ]);
+
+    const avgHours = efficiencyData[0] ? Math.round(efficiencyData[0].avgDuration / (1000 * 60 * 60)) : 0;
+
+    return res.status(200).json({
+      trends: formattedTrends,
+      efficiency: {
+        avgCompletionTimeHours: avgHours
+      }
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+module.exports = { getTaskStats, getTaskTrends };

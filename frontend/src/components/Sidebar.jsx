@@ -1,9 +1,10 @@
-import { Home, CheckSquare, BarChart2, User, Moon, Sun, LogOut, X, LayoutDashboard, CheckCircle2 } from "lucide-react";
+import { Home, CheckSquare, BarChart2, User, Moon, Sun, LogOut, X, LayoutDashboard, CheckCircle2, Users } from "lucide-react";
 
 function Sidebar({ activeTab, setActiveTab, theme, toggleTheme, onLogout, user, isOpen, onClose }) {
   const menuItems = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { id: "tasks", label: "My Tasks", icon: CheckCircle2 },
+    { id: "shared", label: "Shared Tasks", icon: Users },
     { id: "profile", label: "Profile", icon: User }
   ];
 
