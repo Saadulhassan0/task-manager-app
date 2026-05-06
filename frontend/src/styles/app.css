@@ -811,6 +811,10 @@ button.danger {
   }
 }
 
+.mobile-nav-toggle {
+  display: none;
+}
+
 @media (max-width: 1024px) {
   .sidebar {
     position: fixed;
@@ -859,10 +863,6 @@ button.danger {
   .filters {
     grid-template-columns: 1fr;
   }
-}
-
-.mobile-nav-toggle {
-  display: none;
 }
 
 @media (min-width: 1025px) {
